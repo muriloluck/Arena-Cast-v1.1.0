@@ -1,0 +1,6 @@
+{
+  "name": "ArenaCast - Transmissão de Jogos P2P",
+  "description": "Transmissão de jogos e janelas com áudio original em baixa latência via WebRTC P2P diretamente no navegador.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

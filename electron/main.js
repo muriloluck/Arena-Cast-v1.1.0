@@ -1,0 +1,289 @@
+import { app, BrowserWindow, desktopCapturer, ipcMain, session } from 'electron';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const require = createRequire(import.meta.url);
+
+let mainWindow = null;
+let activeAudioCapture = null;
+let pendingSourceId = null;
+
+function loadLoopbackCapture() {
+  try {
+    return require('loopback-capture');
+  } catch (err) {
+    try {
+      const unpackedAddon = path.join(
+        process.resourcesPath || '',
+        'app.asar.unpacked',
+        'node_modules',
+        'loopback-capture',
+        'prebuilds',
+        `${process.platform}-${process.arch}`,
+        'loopback_capture_addon.node'
+      );
+      if (fs.existsSync(unpackedAddon)) {
+        return require(unpackedAddon);
+      }
+    } catch {}
+    console.error('Falha ao carregar loopback-capture:', err);
+    return null;
+  }
+}
+
+function resolveWindowsPids(hwndList) {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32' || !hwndList.length) {
+      resolve({});
+      return;
+    }
+
+    const joined = hwndList.join(',');
+    const psScript = [
+      `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinPid { [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId); }'`,
+      `$hwnds = @(${joined})`,
+      '$procs = @{}',
+      'Get-Process | ForEach-Object { $procs[[int]$_.Id] = $_.ProcessName }',
+      '$out = @{}',
+      'foreach ($h in $hwnds) {',
+      '  [uint32]$wpid = 0',
+      '  [WinPid]::GetWindowThreadProcessId([IntPtr][int64]$h, [ref]$wpid) | Out-Null',
+      '  if ($wpid -gt 0) {',
+      '    $pname = $procs[[int]$wpid]',
+      '    $out["$h"] = @{ pid = [int]$wpid; processName = $pname }',
+      '  }',
+      '}',
+      '$out | ConvertTo-Json -Compress'
+    ].join('; ');
+
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      { timeout: 10000, windowsHide: true },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve({});
+          return;
+        }
+        try {
+          const parsed = JSON.parse(stdout.trim());
+          resolve(parsed && typeof parsed === 'object' ? parsed : {});
+        } catch {
+          resolve({});
+        }
+      }
+    );
+  });
+}
+
+function stopActiveAudioCapture() {
+  if (!activeAudioCapture) return;
+  try {
+    activeAudioCapture.stop();
+  } catch {
+    // Ignore stop errors if session already ended
+  }
+  activeAudioCapture = null;
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 960,
+    minHeight: 600,
+    backgroundColor: '#121212',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+
+  const devUrl = process.env.ELECTRON_START_URL;
+  const distIndex = path.join(__dirname, '../dist/index.html');
+
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else if (fs.existsSync(distIndex)) {
+    mainWindow.loadFile(distIndex);
+  } else {
+    mainWindow.loadURL('http://localhost:3000');
+  }
+
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, isInPlace) => {
+    if (!isInPlace) {
+      stopActiveAudioCapture();
+    }
+  });
+
+  mainWindow.webContents.on('render-process-gone', () => {
+    stopActiveAudioCapture();
+  });
+
+  mainWindow.on('closed', () => {
+    stopActiveAudioCapture();
+    mainWindow = null;
+  });
+}
+
+ipcMain.handle('capture:get-sources', async () => {
+  const sources = await desktopCapturer.getSources({
+    types: ['window'],
+    thumbnailSize: { width: 320, height: 180 },
+    fetchWindowIcons: true
+  });
+
+  const selfTitle = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getTitle() : '';
+  const filtered = sources.filter((s) => s.name && s.name !== selfTitle);
+
+  const hwnds = [];
+  const hwndBySourceId = new Map();
+
+  for (const s of filtered) {
+    const match = /^window:(\d+):/.exec(s.id);
+    if (match) {
+      hwnds.push(match[1]);
+      hwndBySourceId.set(s.id, match[1]);
+    }
+  }
+
+  const pidMap = await resolveWindowsPids(hwnds);
+
+  return filtered.map((s) => {
+    const hwnd = hwndBySourceId.get(s.id);
+    const procInfo = hwnd ? pidMap[hwnd] : null;
+    return {
+      id: s.id,
+      name: s.name,
+      thumbnail: s.thumbnail ? s.thumbnail.toDataURL() : '',
+      appIcon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '',
+      pid: procInfo && procInfo.pid ? procInfo.pid : null,
+      processName: procInfo && procInfo.processName ? procInfo.processName : ''
+    };
+  });
+});
+
+ipcMain.handle('audio-capture:start', (_event, pid) => {
+  stopActiveAudioCapture();
+
+  if (process.platform !== 'win32') {
+    return { ok: false, error: 'Captura de áudio isolada por processo requer Windows 10/11 (build 20348+).' };
+  }
+
+  const numericPid = Number(pid);
+  if (!Number.isInteger(numericPid) || numericPid <= 0) {
+    return { ok: false, error: 'PID do processo inválido para captura de áudio.' };
+  }
+
+  const mod = loadLoopbackCapture();
+  if (!mod || !mod.LoopbackCapture) {
+    return { ok: false, error: 'Módulo nativo loopback-capture não disponível.' };
+  }
+
+  try {
+    const capture = new mod.LoopbackCapture();
+    capture.start(numericPid, (chunk) => {
+      if (
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        !mainWindow.webContents.isDestroyed() &&
+        chunk &&
+        chunk.length > 0
+      ) {
+        mainWindow.webContents.send('audio-capture:data', chunk);
+      }
+    });
+    activeAudioCapture = capture;
+    return { ok: true };
+  } catch (err) {
+    stopActiveAudioCapture();
+    return { ok: false, error: err && err.message ? err.message : 'Erro ao iniciar WASAPI Process Loopback.' };
+  }
+});
+
+ipcMain.handle('capture:set-pending-source', (_event, sourceId) => {
+  pendingSourceId = typeof sourceId === 'string' && sourceId ? sourceId : null;
+  return { ok: true };
+});
+
+ipcMain.handle('audio-capture:stop', () => {
+  stopActiveAudioCapture();
+  return { ok: true };
+});
+
+app.whenReady().then(() => {
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission, _requestingOrigin, details) => {
+    if (permission === 'media') {
+      return !details?.mediaTypes?.includes('audio');
+    }
+    return (
+      permission === 'display-capture' ||
+      permission === 'clipboard-sanitized-write' ||
+      permission === 'clipboard-read'
+    );
+  });
+
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    if (permission === 'media') {
+      callback(!details?.mediaTypes?.includes('audio'));
+      return;
+    }
+    callback(
+      permission === 'display-capture' ||
+      permission === 'clipboard-sanitized-write' ||
+      permission === 'clipboard-read'
+    );
+  });
+
+  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+    let answered = false;
+    const safeCallback = (result) => {
+      if (answered) return;
+      answered = true;
+      try {
+        callback(result);
+      } catch {}
+    };
+
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['window', 'screen'] });
+      const chosenId = pendingSourceId;
+      pendingSourceId = null;
+      const target = (chosenId && sources.find((s) => s.id === chosenId)) || sources[0];
+      if (!target) {
+        safeCallback({});
+        return;
+      }
+      safeCallback({ video: target });
+    } catch {
+      safeCallback({});
+    }
+  }, { useSystemPicker: false });
+
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('before-quit', () => {
+  stopActiveAudioCapture();
+});
+
+app.on('window-all-closed', () => {
+  stopActiveAudioCapture();
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
