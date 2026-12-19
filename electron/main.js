@@ -114,7 +114,9 @@ function createWindow() {
   const devUrl = process.env.ELECTRON_START_URL;
   const distIndex = path.join(__dirname, '../dist/index.html');
 
-  if (devUrl) {
+  if (app.isPackaged) {
+    mainWindow.loadFile(distIndex);
+  } else if (devUrl) {
     mainWindow.loadURL(devUrl);
   } else if (fs.existsSync(distIndex)) {
     mainWindow.loadFile(distIndex);

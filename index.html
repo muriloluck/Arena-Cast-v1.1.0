@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArenaCast - Transmissão de Jogos P2P</title>
+  <title>Abyss Live - Transmissão de Jogos P2P</title>
   <meta name="description" content="Transmissão de jogos e janelas com áudio original em baixa latência via WebRTC P2P diretamente no navegador." />
-  <meta property="og:title" content="ArenaCast - Transmissão de Jogos P2P" />
+  <meta property="og:title" content="Abyss Live - Transmissão de Jogos P2P" />
   <meta property="og:description" content="Transmissão de jogos e janelas com áudio original em baixa latência via WebRTC P2P diretamente no navegador." />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -267,18 +267,30 @@
       background-color: var(--border-subtle);
     }
 
-    .join-row {
-      display: flex;
+    .lobby-presets-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
       gap: 10px;
     }
 
-    .join-row .input-field {
-      flex: 1;
+    .lobby-presets-row .btn-secondary {
+      width: 100%;
+      height: auto;
+      min-height: 54px;
+      padding: 8px 10px;
+      flex-direction: column;
+      gap: 3px;
     }
 
-    .join-row .btn-secondary {
-      width: auto;
-      padding: 0 18px;
+    .lobby-online-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+
+    .lobby-online-badge.has-online {
+      color: var(--live);
     }
 
     .invite-banner {
@@ -1082,7 +1094,7 @@
             </svg>
           </div>
           <div>
-            <h1 class="brand-title">ArenaCast</h1>
+            <h1 class="brand-title">Abyss Live</h1>
             <p class="brand-subtitle">Transmissão direta de jogos e áudio via P2P</p>
           </div>
         </div>
@@ -1114,11 +1126,21 @@
           Criar nova sala
         </button>
 
-        <div class="divider">ou entre com um código</div>
+        <div class="divider">ou entre em um lobby</div>
 
-        <div class="join-row">
-          <input id="roomCodeInput" class="input-field input-code" type="text" maxlength="10" placeholder="CÓDIGO" aria-label="Código da sala" />
-          <button id="joinRoomBtn" type="button" class="btn-secondary">Entrar</button>
+        <div class="lobby-presets-row">
+          <button id="lobby1Btn" type="button" class="btn-secondary lobby-preset-btn" data-lobby-id="abyss-live-lobby1-9x7k">
+            <span>Lobby 1</span>
+            <span class="lobby-online-badge" data-lobby-count="abyss-live-lobby1-9x7k">0 online</span>
+          </button>
+          <button id="lobby2Btn" type="button" class="btn-secondary lobby-preset-btn" data-lobby-id="abyss-live-lobby2-4m2p">
+            <span>Lobby 2</span>
+            <span class="lobby-online-badge" data-lobby-count="abyss-live-lobby2-4m2p">0 online</span>
+          </button>
+          <button id="lobby3Btn" type="button" class="btn-secondary lobby-preset-btn" data-lobby-id="abyss-live-lobby3-8r5q">
+            <span>Lobby 3</span>
+            <span class="lobby-online-badge" data-lobby-count="abyss-live-lobby3-8r5q">0 online</span>
+          </button>
         </div>
       </div>
 
@@ -1289,9 +1311,20 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script>
+  <script type="module">
+    import { createClient } from '@supabase/supabase-js';
+
     (() => {
       'use strict';
+
+      const SUPABASE_URL = 'https://bgwinsguuyccmnurkxeu.supabase.co';
+      const SUPABASE_KEY = 'sb_publishable_IDNwYhgKaaueQNEy0fyJIw_6ZnQl3QO';
+      const PRESET_LOBBIES = new Set([
+        'abyss-live-lobby1-9x7k',
+        'abyss-live-lobby2-4m2p',
+        'abyss-live-lobby3-8r5q'
+      ]);
+      const PRESENCE_CHANNEL_NAME = 'abyss-lobby-presence';
 
       const STORAGE_KEYS = {
         name: 'arenacast_display_name',
@@ -1376,8 +1409,9 @@
         quickJoinCode: document.getElementById('quickJoinCode'),
         manualRoomActions: document.getElementById('manualRoomActions'),
         createRoomBtn: document.getElementById('createRoomBtn'),
-        roomCodeInput: document.getElementById('roomCodeInput'),
-        joinRoomBtn: document.getElementById('joinRoomBtn'),
+        lobby1Btn: document.getElementById('lobby1Btn'),
+        lobby2Btn: document.getElementById('lobby2Btn'),
+        lobby3Btn: document.getElementById('lobby3Btn'),
         lobbyError: document.getElementById('lobbyError'),
         roomCodeHeader: document.getElementById('roomCodeHeader'),
         copyLinkBtn: document.getElementById('copyLinkBtn'),
@@ -1432,7 +1466,7 @@
       }
 
       function sanitizeRoomCode(raw) {
-        return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+        return String(raw || '').trim().replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64);
       }
 
       function getHubId(code) {
@@ -1500,7 +1534,6 @@
           dom.quickJoinBtn.classList.remove('hidden');
           dom.quickJoinCode.textContent = code;
           dom.manualRoomActions.classList.add('hidden');
-          dom.roomCodeInput.value = code;
         } else {
           dom.inviteBanner.classList.add('hidden');
           dom.quickJoinBtn.classList.add('hidden');
@@ -1509,10 +1542,12 @@
       }
 
       function updateUrlRoom(code) {
-        const url = new URL(window.location.href);
-        if (code) url.searchParams.set('room', code);
-        else url.searchParams.delete('room');
-        window.history.replaceState({}, '', url.toString());
+        try {
+          const url = new URL(window.location.href);
+          if (code) url.searchParams.set('room', code);
+          else url.searchParams.delete('room');
+          window.history.replaceState({}, '', url.toString());
+        } catch (_) {}
       }
 
       // SDP & WebRTC Encoding Optimization
@@ -1589,15 +1624,19 @@
       }
 
       // Room Entry & PeerJS Signaling Mesh
-      function enterRoom(rawCode) {
+      function enterRoom(targetRoomId) {
+        const idToJoin = targetRoomId || state.roomCode;
+        console.log('[LOBBY] Entrando:', idToJoin);
+
         if (state.isJoining) return;
         if (typeof window.Peer === 'undefined') {
           showLobbyError('Biblioteca PeerJS não carregou. Verifique sua conexão com a internet e recarregue a página.');
           return;
         }
 
-        const code = sanitizeRoomCode(rawCode);
-        if (code.length < 3) {
+        const isPresetLobby = PRESET_LOBBIES.has(idToJoin);
+        const code = isPresetLobby ? idToJoin : sanitizeRoomCode(idToJoin);
+        if (!isPresetLobby && code.length < 3) {
           showLobbyError('Informe um código de sala válido (mínimo 3 caracteres).');
           return;
         }
@@ -1632,7 +1671,14 @@
         });
         renderParticipants();
 
-        initMyPeer();
+        try {
+          trackLobbyPresence(code);
+        } catch (_) {}
+        try {
+          initMyPeer();
+        } catch (_) {
+          state.isJoining = false;
+        }
       }
 
       function schedulePeerReconnect() {
@@ -1665,6 +1711,9 @@
           state.reconnectAttempts = 0;
           clearTimeout(state.reconnectTimer);
           setConnectionStatus('online', 'Conectado');
+          if (state.roomCode) {
+            trackLobbyPresence(state.roomCode);
+          }
           tryClaimOrJoinHub();
         });
 
@@ -2919,6 +2968,7 @@
 
       function leaveRoomCleanup() {
         state.isLeaving = true;
+        untrackLobbyPresence();
         clearTimeout(state.failoverTimer);
         clearTimeout(state.reconnectTimer);
         stopTelemetryLoop();
@@ -2983,12 +3033,16 @@
         enterRoom(generateShortCode(6));
       });
 
-      dom.joinRoomBtn.addEventListener('click', () => {
-        enterRoom(dom.roomCodeInput.value);
+      dom.lobby1Btn.addEventListener('click', () => {
+        enterRoom('abyss-live-lobby1-9x7k');
       });
 
-      dom.roomCodeInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') enterRoom(dom.roomCodeInput.value);
+      dom.lobby2Btn.addEventListener('click', () => {
+        enterRoom('abyss-live-lobby2-4m2p');
+      });
+
+      dom.lobby3Btn.addEventListener('click', () => {
+        enterRoom('abyss-live-lobby3-8r5q');
       });
 
       dom.quickJoinBtn.addEventListener('click', () => {
@@ -3162,10 +3216,83 @@
         });
       }
 
+      // Supabase Realtime Presence (Lobby Counters)
+      let presenceChannel = null;
+      let presenceSubscribed = false;
+      let activeTrackedLobbyId = null;
+
+      function updateLobbyPresenceBadges() {
+        const counts = new Map();
+        for (const id of PRESET_LOBBIES) counts.set(id, 0);
+
+        try {
+          if (presenceChannel) {
+            const presenceMap = presenceChannel.presenceState();
+            for (const entries of Object.values(presenceMap)) {
+              if (!Array.isArray(entries) || entries.length === 0) continue;
+              const latest = entries[entries.length - 1];
+              const lobbyId = latest && latest.lobbyId;
+              if (lobbyId && counts.has(lobbyId)) {
+                counts.set(lobbyId, counts.get(lobbyId) + 1);
+              }
+            }
+          }
+        } catch (_) {}
+
+        document.querySelectorAll('[data-lobby-count]').forEach((badge) => {
+          const id = badge.getAttribute('data-lobby-count');
+          const count = counts.get(id) || 0;
+          badge.textContent = `${count} online`;
+          badge.classList.toggle('has-online', count > 0);
+        });
+      }
+
+      function trackLobbyPresence(lobbyId) {
+        activeTrackedLobbyId = PRESET_LOBBIES.has(lobbyId) ? lobbyId : null;
+        try {
+          if (presenceChannel && presenceSubscribed && activeTrackedLobbyId) {
+            Promise.resolve(presenceChannel.track({ lobbyId: activeTrackedLobbyId })).catch(() => {});
+          }
+        } catch (_) {}
+      }
+
+      function untrackLobbyPresence() {
+        activeTrackedLobbyId = null;
+        try {
+          if (presenceChannel && presenceSubscribed) {
+            Promise.resolve(presenceChannel.untrack()).catch(() => {});
+          }
+        } catch (_) {}
+      }
+
+      function initLobbyPresence() {
+        try {
+          const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+          const clientKey = `abyss-${generateShortCode(8).toLowerCase()}`;
+          presenceChannel = supabase.channel(PRESENCE_CHANNEL_NAME, {
+            config: { presence: { key: clientKey } }
+          });
+
+          presenceChannel
+            .on('presence', { event: 'sync' }, updateLobbyPresenceBadges)
+            .on('presence', { event: 'join' }, updateLobbyPresenceBadges)
+            .on('presence', { event: 'leave' }, updateLobbyPresenceBadges)
+            .subscribe((status) => {
+              try {
+                presenceSubscribed = status === 'SUBSCRIBED';
+                if (presenceSubscribed && activeTrackedLobbyId) {
+                  Promise.resolve(presenceChannel.track({ lobbyId: activeTrackedLobbyId })).catch(() => {});
+                }
+              } catch (_) {}
+            });
+        } catch (_) {}
+      }
+
       // Init
       loadPreferences();
       checkUrlRoomParam();
       initAutoUpdaterUI();
+      initLobbyPresence();
     })();
   </script>
 </body>

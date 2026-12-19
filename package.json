@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
   "main": "electron/main.js",
   "scripts": {
@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@supabase/supabase-js": "^2.120.1",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
@@ -41,7 +42,7 @@
   },
   "build": {
     "appId": "com.arenacast.app",
-    "productName": "ArenaCast",
+    "productName": "Abyss Live",
     "directories": {
       "output": "release"
     },

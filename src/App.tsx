@@ -174,7 +174,7 @@ export default function App() {
             letterSpacing: '-0.01em'
           }}
         >
-          ArenaCast
+          Abyss Live
         </h1>
         <span
           style={{
