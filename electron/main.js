@@ -1,9 +1,13 @@
 import { app, BrowserWindow, desktopCapturer, ipcMain, session } from 'electron';
+import updaterPkg from 'electron-updater';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const { autoUpdater } = updaterPkg;
+autoUpdater.autoDownload = false;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -219,6 +223,81 @@ ipcMain.handle('audio-capture:stop', () => {
   return { ok: true };
 });
 
+function sendUpdateEvent(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function setupAutoUpdater() {
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdateEvent('update-checking');
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateEvent('update-available', { version: info?.version || '' });
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendUpdateEvent('update-not-available');
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    sendUpdateEvent('update-progress', { percent: Math.round(progress?.percent || 0) });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdateEvent('update-downloaded', { version: info?.version || '' });
+  });
+
+  autoUpdater.on('error', (err) => {
+    sendUpdateEvent('update-error', {
+      message: err && err.message ? err.message : 'Erro ao verificar atualização.'
+    });
+  });
+}
+
+ipcMain.handle('get-app-version', () => {
+  return app.getVersion();
+});
+
+ipcMain.handle('check-for-updates', async () => {
+  if (!app.isPackaged) {
+    return { ok: false, error: 'Disponível apenas no app empacotado.' };
+  }
+  try {
+    await autoUpdater.checkForUpdates();
+    return { ok: true };
+  } catch (err) {
+    const message = err && err.message ? err.message : 'Erro ao verificar atualização.';
+    sendUpdateEvent('update-error', { message });
+    return { ok: false, error: message };
+  }
+});
+
+ipcMain.handle('download-update', async () => {
+  if (!app.isPackaged) {
+    return { ok: false, error: 'Disponível apenas no app empacotado.' };
+  }
+  try {
+    await autoUpdater.downloadUpdate();
+    return { ok: true };
+  } catch (err) {
+    const message = err && err.message ? err.message : 'Erro ao baixar atualização.';
+    sendUpdateEvent('update-error', { message });
+    return { ok: false, error: message };
+  }
+});
+
+ipcMain.handle('install-update', () => {
+  if (!app.isPackaged) {
+    return { ok: false, error: 'Disponível apenas no app empacotado.' };
+  }
+  stopActiveAudioCapture();
+  autoUpdater.quitAndInstall();
+  return { ok: true };
+});
+
 app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((_webContents, permission, _requestingOrigin, details) => {
     if (permission === 'media') {
@@ -268,11 +347,13 @@ app.whenReady().then(() => {
     }
   }, { useSystemPicker: false });
 
+  setupAutoUpdater();
   createWindow();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+      setupAutoUpdater();
+  createWindow();
     }
   });
 });

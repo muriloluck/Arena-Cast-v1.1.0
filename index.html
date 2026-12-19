@@ -986,23 +986,112 @@
       color: var(--text-secondary);
       white-space: nowrap;
     }
+
+    .brand-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .brand-header .brand-lockup {
+      margin-bottom: 0;
+    }
+
+    .update-box {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      margin-left: auto;
+      flex-shrink: 0;
+    }
+
+    .update-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .version-badge {
+      padding: 3px 8px;
+      border-radius: 999px;
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .update-btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: var(--radius-sm);
+      background-color: var(--accent);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .update-btn:hover:not(:disabled) {
+      background-color: var(--accent-hover);
+    }
+
+    .update-btn.ready {
+      background-color: var(--live);
+      color: var(--bg-video);
+    }
+
+    .update-status {
+      font-size: 11px;
+      color: var(--text-muted);
+      text-align: right;
+      min-height: 16px;
+    }
+
+    .update-status.checking {
+      color: var(--warn);
+    }
+
+    .update-status.available,
+    .update-status.ready {
+      color: var(--live);
+    }
+
+    .update-status.error {
+      color: var(--danger);
+    }
   </style>
 </head>
 <body>
   <!-- Tela de Entrada / Sala -->
   <main id="lobbyScreen" class="lobby-screen">
     <section class="lobby-card" aria-label="Entrar ou criar sala">
-      <div class="brand-lockup">
-        <div class="brand-icon" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="3" width="20" height="14" rx="2" />
-            <path d="M8 21h8" />
-            <path d="M12 17v4" />
-          </svg>
+      <div class="brand-header">
+        <div class="brand-lockup">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-primary);">
+              <rect x="2" y="3" width="20" height="14" rx="2" />
+              <path d="M8 21h8" />
+              <path d="M12 17v4" />
+            </svg>
+          </div>
+          <div>
+            <h1 class="brand-title">ArenaCast</h1>
+            <p class="brand-subtitle">Transmissão direta de jogos e áudio via P2P</p>
+          </div>
         </div>
-        <div>
-          <h1 class="brand-title">ArenaCast</h1>
-          <p class="brand-subtitle">Transmissão direta de jogos e áudio via P2P</p>
+        <div class="update-box">
+          <div class="update-controls">
+            <span id="appVersionBadge" class="version-badge">v1.2.0</span>
+            <button id="checkUpdateBtn" type="button" class="update-btn">Check Update</button>
+          </div>
+          <span id="updateStatusText" class="update-status" role="status" aria-live="polite"></span>
         </div>
       </div>
 
@@ -1324,7 +1413,10 @@
         closePickerBtn: document.getElementById('closePickerBtn'),
         pickerAudioSelect: document.getElementById('pickerAudioSelect'),
         pickerGrid: document.getElementById('pickerGrid'),
-        toast: document.getElementById('toast')
+        toast: document.getElementById('toast'),
+        appVersionBadge: document.getElementById('appVersionBadge'),
+        checkUpdateBtn: document.getElementById('checkUpdateBtn'),
+        updateStatusText: document.getElementById('updateStatusText')
       };
 
       // Utilities
@@ -2995,9 +3087,85 @@
       window.addEventListener('beforeunload', handleAppExitCleanup);
       window.addEventListener('pagehide', handleAppExitCleanup);
 
+      // Auto-Update UI
+      function initAutoUpdaterUI() {
+        const api = typeof window !== 'undefined' ? window.electronAPI : null;
+        let updateState = 'idle';
+        let nextVer = '';
+
+        const setStatus = (mode, text, btnLabel, disabled = false) => {
+          updateState = mode;
+          dom.updateStatusText.textContent = text;
+          dom.updateStatusText.className = `update-status${mode ? ` ${mode}` : ''}`;
+          if (btnLabel) dom.checkUpdateBtn.textContent = btnLabel;
+          dom.checkUpdateBtn.disabled = disabled;
+          dom.checkUpdateBtn.classList.toggle('ready', mode === 'ready');
+        };
+
+        if (api && typeof api.getAppVersion === 'function') {
+          api.getAppVersion().then((ver) => {
+            if (ver) dom.appVersionBadge.textContent = `v${ver}`;
+          }).catch(() => {});
+        }
+
+        if (api) {
+          api.onUpdateChecking?.(() => {
+            setStatus('checking', 'Verificando atualizações...', 'Verificando...', true);
+          });
+          api.onUpdateAvailable?.((payload) => {
+            nextVer = payload?.version || '';
+            const verLabel = nextVer ? `v${nextVer}` : 'nova versão';
+            setStatus('available', `Disponível: ${verLabel}`, `Baixar ${verLabel}`, false);
+          });
+          api.onUpdateNotAvailable?.(() => {
+            setStatus('up-to-date', 'Sem atualização disponível', 'Check Update', false);
+          });
+          api.onUpdateProgress?.((payload) => {
+            const pct = Math.max(0, Math.min(100, Math.round(payload?.percent ?? 0)));
+            setStatus('downloading', `Baixando ${pct}%...`, `Baixando ${pct}%`, true);
+          });
+          api.onUpdateDownloaded?.(() => {
+            setStatus('ready', 'Atualização pronta para instalar', 'Reiniciar e atualizar', false);
+          });
+          api.onUpdateError?.((payload) => {
+            setStatus('error', payload?.message || 'Erro ao verificar atualização', 'Check Update', false);
+          });
+        }
+
+        dom.checkUpdateBtn.addEventListener('click', async () => {
+          if (!api || typeof api.checkForUpdates !== 'function') {
+            alert('Auto-update disponível apenas no app instalado');
+            return;
+          }
+
+          if (updateState === 'checking' || updateState === 'downloading') return;
+
+          if (updateState === 'available' && typeof api.downloadUpdate === 'function') {
+            setStatus('downloading', 'Iniciando download...', 'Baixando 0%', true);
+            const res = await api.downloadUpdate();
+            if (res && !res.ok) {
+              setStatus('error', res.error || 'Erro ao baixar atualização', 'Check Update', false);
+            }
+            return;
+          }
+
+          if (updateState === 'ready' && typeof api.installUpdate === 'function') {
+            await api.installUpdate();
+            return;
+          }
+
+          setStatus('checking', 'Verificando atualizações...', 'Verificando...', true);
+          const res = await api.checkForUpdates();
+          if (res && !res.ok) {
+            setStatus('error', res.error || 'Erro ao verificar atualização', 'Check Update', false);
+          }
+        });
+      }
+
       // Init
       loadPreferences();
       checkUrlRoomParam();
+      initAutoUpdaterUI();
     })();
   </script>
 </body>

@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+
+release/
+dist/
+
+release/
+dist/

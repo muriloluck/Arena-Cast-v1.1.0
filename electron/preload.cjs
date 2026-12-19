@@ -1,5 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribe(channel, callback) {
+  if (typeof callback !== 'function') return () => {};
+  const handler = (_event, payload) => callback(payload);
+  ipcRenderer.on(channel, handler);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+  };
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
   platform: process.platform,
@@ -7,12 +16,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setPendingSource: (sourceId) => ipcRenderer.invoke('capture:set-pending-source', sourceId),
   startProcessAudio: (pid) => ipcRenderer.invoke('audio-capture:start', pid),
   stopProcessAudio: () => ipcRenderer.invoke('audio-capture:stop'),
-  onAudioChunk: (callback) => {
-    if (typeof callback !== 'function') return () => {};
-    const handler = (_event, chunk) => callback(chunk);
-    ipcRenderer.on('audio-capture:data', handler);
-    return () => {
-      ipcRenderer.removeListener('audio-capture:data', handler);
-    };
-  }
+  onAudioChunk: (callback) => subscribe('audio-capture:data', callback),
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
+  downloadUpdate: () => ipcRenderer.invoke('download-update'),
+  installUpdate: () => ipcRenderer.invoke('install-update'),
+  onUpdateChecking: (callback) => subscribe('update-checking', callback),
+  onUpdateAvailable: (callback) => subscribe('update-available', callback),
+  onUpdateNotAvailable: (callback) => subscribe('update-not-available', callback),
+  onUpdateProgress: (callback) => subscribe('update-progress', callback),
+  onUpdateDownloaded: (callback) => subscribe('update-downloaded', callback),
+  onUpdateError: (callback) => subscribe('update-error', callback)
 });
